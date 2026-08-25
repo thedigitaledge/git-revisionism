@@ -3,7 +3,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from typing import Optional
 from git_modifier.core.git_service import GitService
 from git_modifier.core.models import RebasePlan
-from git_modifier.ui.commit_table_view import CommitTableView
+from git_modifier.core.recent_repos import add_recent_repo
+from git_modifier.ui.commit_graph_view import CommitGraphView
 from git_modifier.ui.commit_detail_view import CommitDetailView
 from git_modifier.ui.validation_panel import ValidationPanel
 
@@ -13,35 +14,35 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.git_service = GitService(repo_path)
         self._original_base_sha: Optional[str] = None
-        self.setWindowTitle("Git Commit History Modifier")
-        self.resize(1100, 750)
+        self.setWindowTitle("Revisionism")
+        self.resize(1150, 780)
+
+        if self.git_service.is_git_repo():
+            add_recent_repo(self.git_service.repo_path)
 
         self._init_ui()
-        self._load_repository(repo_path)
+        self._load_repository(self.git_service.repo_path)
 
     def _init_ui(self):
-        # Central widget splitters
         central_widget = QtWidgets.QWidget()
         self.setCentralWidget(central_widget)
 
         main_layout = QtWidgets.QVBoxLayout(central_widget)
 
-        # Header bar: Repo path & Branch selection
+        # Header bar: Repo path & Branch selection (NO Open Repository button)
         repo_bar = QtWidgets.QHBoxLayout()
 
         self.lbl_repo_path = QtWidgets.QLabel("Repo: -")
-        self.btn_open_repo = QtWidgets.QPushButton("Open Repository...")
-        self.btn_open_repo.clicked.connect(self._on_open_repo)
+        self.lbl_repo_path.setStyleSheet("font-weight: bold; font-size: 13px;")
 
         self.lbl_branch = QtWidgets.QLabel("Branch:")
         self.cmb_branches = QtWidgets.QComboBox()
         self.cmb_branches.currentTextChanged.connect(self._on_branch_changed)
 
-        self.btn_refresh = QtWidgets.QPushButton("Refresh")
+        self.btn_refresh = QtWidgets.QPushButton("🔄 Refresh")
         self.btn_refresh.clicked.connect(self._refresh_commits)
 
         repo_bar.addWidget(self.lbl_repo_path, stretch=1)
-        repo_bar.addWidget(self.btn_open_repo)
         repo_bar.addSpacing(15)
         repo_bar.addWidget(self.lbl_branch)
         repo_bar.addWidget(self.cmb_branches)
@@ -49,29 +50,31 @@ class MainWindow(QtWidgets.QMainWindow):
 
         main_layout.addLayout(repo_bar)
 
-        # Tab Widget for History Modification vs Commit Validation
+        # Tab Widget: Tab 1 is "Revisionism"
         self.tabs = QtWidgets.QTabWidget()
 
-        # Tab 1: History Modification
-        tab_history = QtWidgets.QWidget()
-        history_layout = QtWidgets.QHBoxLayout(tab_history)
+        # Tab 1: Revisionism (Graphical Network Diagram + Detail Inspector)
+        tab_revisionism = QtWidgets.QWidget()
+        history_layout = QtWidgets.QHBoxLayout(tab_revisionism)
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
 
-        self.commit_table_view = CommitTableView()
-        self.commit_table_view.commit_selected.connect(self._on_commit_selected)
+        # Graphical commit graph view
+        self.commit_graph_view = CommitGraphView()
+        self.commit_graph_view.commit_selected.connect(self._on_commit_selected)
 
+        # Commit Detail View
         self.commit_detail_view = CommitDetailView()
         self.commit_detail_view.commit_updated.connect(self._on_commit_updated)
 
-        splitter.addWidget(self.commit_table_view)
+        splitter.addWidget(self.commit_graph_view)
         splitter.addWidget(self.commit_detail_view)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
 
         history_layout.addWidget(splitter)
 
-        self.tabs.addTab(tab_history, "Commit History & Rebase Plan")
+        self.tabs.addTab(tab_revisionism, "Revisionism")
 
         # Tab 2: Validation
         self.validation_panel = ValidationPanel()
@@ -103,12 +106,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.git_service = GitService(repo_path)
         if not self.git_service.is_git_repo():
             self.lbl_repo_path.setText(f"Repo: {repo_path} (Invalid Git Repository)")
-            self.commit_table_view.set_commits([])
+            self.commit_graph_view.set_commits([])
             self.commit_detail_view.set_commit(None)
             self.statusBar().showMessage("Selected path is not a valid git repository.")
             return
 
         self.lbl_repo_path.setText(f"Repo: {self.git_service.repo_path}")
+        add_recent_repo(self.git_service.repo_path)
 
         # Populate branches
         self.cmb_branches.blockSignals(True)
@@ -128,7 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         commits = self.git_service.get_commits(max_count=50)
-        self.commit_table_view.set_commits(commits)
+        self.commit_graph_view.set_commits(commits)
 
         if commits:
             oldest_sha = commits[0].sha
@@ -137,11 +141,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self._original_base_sha = None
 
         self.statusBar().showMessage(f"Loaded {len(commits)} commits from repository.")
-
-    def _on_open_repo(self):
-        dir_path = QtWidgets.QFileDialog.getExistingDirectory(self, "Open Git Repository", self.git_service.repo_path)
-        if dir_path:
-            self._load_repository(dir_path)
 
     def _on_branch_changed(self, branch_name: str):
         if not branch_name or not self.git_service.is_git_repo():
@@ -157,10 +156,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.commit_detail_view.set_commit(commit, diff)
 
     def _on_commit_updated(self, commit):
-        self.commit_table_view.table_view.viewport().update()
+        selected_node = self.commit_graph_view.get_selected_node()
+        if selected_node:
+            selected_node.update()
 
     def _on_apply_rebase(self):
-        commits = self.commit_table_view.get_commits()
+        commits = self.commit_graph_view.get_commits()
         if not commits:
             QtWidgets.QMessageBox.warning(self, "No Commits", "No commits available to rebase.")
             return
@@ -219,7 +220,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.critical(self, "Restore Error", f"Failed to restore backup:\n{e}")
 
     def _on_start_validation(self, command: str):
-        commits = self.commit_table_view.get_commits()
+        commits = self.commit_graph_view.get_commits()
         if not commits:
             QtWidgets.QMessageBox.warning(self, "No Commits", "No commits available for validation.")
             return
